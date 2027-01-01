@@ -2,7 +2,11 @@ export type Profile = {
   id: string;
   phone: string;
   display_name: string;
+  username?: string | null;
+  bio?: string;
   avatar_url: string | null;
+  discoverable_by_phone?: boolean;
+  show_phone_number?: boolean;
   is_onboarded: boolean;
   last_seen_at: string;
   created_at: string;
@@ -10,6 +14,31 @@ export type Profile = {
 
 export type ConversationStatus = "pending" | "accepted" | "blocked";
 export type MessageType = "text" | "image" | "voice";
+
+export type FriendshipStatus =
+  | "none"
+  | "pending_sent"
+  | "pending_received"
+  | "accepted"
+  | "rejected";
+
+export type FriendRequestItem = {
+  id: string;
+  sender_id: string;
+  receiver_id: string;
+  status: "pending" | "accepted" | "rejected";
+  created_at: string;
+  updated_at: string;
+  direction: "sent" | "received";
+  other_user_id: string;
+  other_user_name: string;
+  other_user_username: string | null;
+  other_user_avatar_url: string | null;
+  other_user_bio: string;
+  other_user_phone: string | null;
+  other_user_last_seen_at: string;
+  other_user_is_online: boolean;
+};
 
 export type ConversationSummary = {
   id: string;
@@ -43,7 +72,16 @@ export type ChatMessage = {
 
 export type SearchUserResult = {
   id: string;
-  phone: string;
+  phone: string | null;
+  phone_visible: boolean;
   display_name: string;
+  username: string | null;
+  bio: string;
   avatar_url: string | null;
+  last_seen_at: string;
+  is_online: boolean;
+  friendship_id: string | null;
+  friendship_status: FriendshipStatus;
+  conversation_id: string | null;
+  can_message: boolean;
 };

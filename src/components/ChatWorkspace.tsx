@@ -30,6 +30,8 @@ import {
   sendLocalMessage,
   markLocalRead,
   logoutLocalUser,
+  getLocalFriendRequests,
+  respondLocalFriendRequest,
 } from "@/lib/local-session";
 import { Avatar } from "@/components/Avatar";
 import { LottaLogo } from "@/components/LottaLogo";
@@ -46,6 +48,7 @@ import type {
   ConversationSummary,
   ChatMessage,
   SearchUserResult,
+  FriendRequestItem,
 } from "@/lib/types";
 
 type ChatWorkspaceProps = {
@@ -64,6 +67,7 @@ export function ChatWorkspace({ currentUser: initialUser, supabaseConfigured = t
   const isLocalSignedIn = supabaseConfigured || Boolean(currentUser.phone);
 
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  const [friendRequests, setFriendRequests] = useState<FriendRequestItem[]>([]);
   const [loadingConvs, setLoadingConvs] = useState(true);
   const [activeTab, setActiveTab] = useState<"chats" | "requests">("chats");
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
@@ -121,8 +125,10 @@ export function ChatWorkspace({ currentUser: initialUser, supabaseConfigured = t
       if (localUser) {
         setCurrentUser(localUser);
         setConversations(getLocalConversations(localUser.id));
+        setFriendRequests(getLocalFriendRequests(localUser.id));
       } else {
         setConversations([]);
+        setFriendRequests([]);
       }
       setLoadingConvs(false);
       return;
@@ -139,6 +145,11 @@ export function ChatWorkspace({ currentUser: initialUser, supabaseConfigured = t
     }));
     setConversations(rows);
     setLoadingConvs(false);
+
+    const { data: frData } = await supabase.rpc("get_my_friend_requests");
+    if (Array.isArray(frData)) {
+      setFriendRequests(frData as FriendRequestItem[]);
+    }
   }, [supabase, showError]);
 
   const markConversationRead = useCallback(
@@ -278,6 +289,13 @@ export function ChatWorkspace({ currentUser: initialUser, supabaseConfigured = t
       )
       .on(
         "postgres_changes",
+        { event: "*", schema: "public", table: "friend_requests" },
+        () => {
+          loadConversations();
+        }
+      )
+      .on(
+        "postgres_changes",
         { event: "INSERT", schema: "public", table: "messages" },
         async (payload: { new: Record<string, unknown> }) => {
           const incoming = payload.new as unknown as ChatMessage;
@@ -323,10 +341,42 @@ export function ChatWorkspace({ currentUser: initialUser, supabaseConfigured = t
   const incomingRequests = conversations.filter(
     (c) => c.status === "pending" && c.initiated_by !== currentUser.id
   );
+  const incomingFriendRequests = friendRequests.filter(
+    (f) => f.direction === "received" && f.status === "pending"
+  );
+  const totalIncomingBadges = incomingRequests.length + incomingFriendRequests.length;
   const mainChats = conversations.filter(
     (c) => !(c.status === "pending" && c.initiated_by !== currentUser.id)
   );
   const visibleList = activeTab === "chats" ? mainChats : incomingRequests;
+
+  async function handleFriendRequestAction(requestId: string, action: "accept" | "reject") {
+    setSafetyBusy(true);
+    try {
+      if (!supabase) {
+        respondLocalFriendRequest(requestId, currentUser.id, action);
+        await loadConversations();
+        if (action === "accept") setActiveTab("chats");
+        return;
+      }
+      const res = await fetch(`/api/friends/${requestId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showError(data.error || `Could not ${action} friend request.`);
+        return;
+      }
+      await loadConversations();
+      if (action === "accept") setActiveTab("chats");
+    } catch {
+      showError(`Network error trying to ${action} friend request.`);
+    } finally {
+      setSafetyBusy(false);
+    }
+  }
 
   async function handleStartChat(targetUser: SearchUserResult) {
     if (!supabase) {
@@ -674,9 +724,9 @@ export function ChatWorkspace({ currentUser: initialUser, supabaseConfigured = t
             }`}
           >
             <span>Requests</span>
-            {incomingRequests.length > 0 && (
+            {totalIncomingBadges > 0 && (
               <span className="rounded-full bg-teal-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
-                {incomingRequests.length}
+                {totalIncomingBadges}
               </span>
             )}
           </button>
@@ -684,6 +734,78 @@ export function ChatWorkspace({ currentUser: initialUser, supabaseConfigured = t
 
         {/* List body */}
         <div className="lotta-scroll flex-1 overflow-y-auto">
+          {activeTab === "requests" && friendRequests.length > 0 && (
+            <div className="border-b border-slate-100 bg-teal-50/30 p-3">
+              <p className="mb-2 px-1 text-[10px] font-bold uppercase tracking-wider text-teal-800">
+                Friend Requests
+              </p>
+              <ul className="space-y-2">
+                {friendRequests.map((fr) => (
+                  <li
+                    key={fr.id}
+                    className="rounded-2xl border border-teal-100 bg-white p-3 shadow-xs"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <Avatar
+                        src={fr.other_user_avatar_url}
+                        name={fr.other_user_name}
+                        phone={fr.other_user_phone ?? undefined}
+                        size="sm"
+                        online={fr.other_user_is_online}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-xs font-bold text-slate-900">
+                          {fr.other_user_name || "Chat User"}
+                        </p>
+                        {fr.other_user_username && (
+                          <p className="truncate text-[11px] text-teal-700">
+                            @{fr.other_user_username}
+                          </p>
+                        )}
+                      </div>
+                      <span
+                        className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          fr.status === "accepted"
+                            ? "bg-emerald-100 text-emerald-700"
+                            : fr.status === "rejected"
+                            ? "bg-rose-100 text-rose-700"
+                            : "bg-amber-100 text-amber-800"
+                        }`}
+                      >
+                        {fr.status === "accepted"
+                          ? "Friends"
+                          : fr.status === "rejected"
+                          ? "Rejected"
+                          : fr.direction === "sent"
+                          ? "Pending"
+                          : "New"}
+                      </span>
+                    </div>
+                    {fr.direction === "received" && fr.status === "pending" && (
+                      <div className="mt-2.5 flex gap-2">
+                        <button
+                          type="button"
+                          disabled={safetyBusy}
+                          onClick={() => handleFriendRequestAction(fr.id, "accept")}
+                          className="flex-1 rounded-xl bg-teal-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-700 disabled:opacity-50"
+                        >
+                          Accept
+                        </button>
+                        <button
+                          type="button"
+                          disabled={safetyBusy}
+                          onClick={() => handleFriendRequestAction(fr.id, "reject")}
+                          className="flex-1 rounded-xl border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-50"
+                        >
+                          Reject
+                        </button>
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           {loadingConvs ? (
             <div className="flex h-40 items-center justify-center">
               <Loader2 className="h-5 w-5 animate-spin text-teal-600" />
@@ -1116,9 +1238,11 @@ export function ChatWorkspace({ currentUser: initialUser, supabaseConfigured = t
       <SearchUserModal
         open={searchOpen}
         onClose={() => setSearchOpen(false)}
+        currentUserId={currentUser.id}
         currentUserPhone={currentUser.phone}
         currentUserName={currentUser.display_name}
         onStartChat={handleStartChat}
+        onFriendChange={loadConversations}
         supabaseConfigured={supabaseConfigured}
       />
 
